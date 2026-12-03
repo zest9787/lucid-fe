@@ -1,8 +1,9 @@
 import { DeleteOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button, Calendar, Input, Select, Space, Tag, Typography } from 'antd'
 import type { CellValueChangedEvent, ColDef } from 'ag-grid-community'
-import type { CustomCellEditorProps } from 'ag-grid-react'
-import { CommonGrid, ConfirmModal } from 'ui-common'
+import type { CustomCellEditorProps, CustomCellRendererProps } from 'ag-grid-react'
+import { CommonGrid, ConfirmModal, EmployeeAutoComplete, type UserSearchItem } from 'ui-common'
+import { UserSearchModal } from 'ui-common/employee-picker'
 import dayjs from 'dayjs'
 import { useMemo, useState } from 'react'
 import type { MileageEditorViewModel } from '../model/useMileageEditor'
@@ -12,6 +13,75 @@ import './MileageEditorGrid.scss'
 type MileageEditorGridProps = {
   editorType?: 'ag-grid' | 'antd'
   model: MileageEditorViewModel['grid']
+}
+
+function applyEmployee(row: MileageEditorRow, employee: UserSearchItem): MileageEditorRow {
+  const changed =
+    row.employeeNo !== employee.employeeNo || row.companyCode !== employee.companyCode
+  return {
+    ...row,
+    companyCode: employee.companyCode,
+    employeeNo: employee.employeeNo,
+    name: employee.name,
+    ...(changed ? { department: '', team: '' } : {}),
+  }
+}
+
+function EmployeeCellRenderer({
+  data,
+  onClearEmployee,
+  onOpen,
+  onSelectEmployee,
+}: CustomCellRendererProps<MileageEditorRow, string> & {
+  onClearEmployee: (id: string) => void
+  onOpen: (id: string) => void
+  onSelectEmployee: (id: string, employee: UserSearchItem) => void
+}) {
+  const [keyword, setKeyword] = useState<string | null>(null)
+  const [focused, setFocused] = useState(false)
+  const displayValue = data?.name
+    ? data.employeeNo
+      ? `${data.name} (${data.employeeNo})`
+      : data.name
+    : (data?.employeeNo ?? '')
+
+  return (
+    <EmployeeAutoComplete
+      className="mileage-editor-grid__employee-search"
+      companyCode={data?.companyCode}
+      disableWhenCompanyMissing={false}
+      popupMatchSelectWidth={320}
+      searchEnabled={focused}
+      searchValue={keyword ?? data?.employeeNo ?? ''}
+      value={keyword ?? displayValue}
+      onBlur={() => {
+        setFocused(false)
+        setKeyword(null)
+      }}
+      onChange={setKeyword}
+      onSelect={(employee) => {
+        if (data) onSelectEmployee(data.id, employee)
+        setKeyword(null)
+      }}
+    >
+      <Input.Search
+        allowClear
+        aria-label="사원 검색 및 선택"
+        onFocus={(event) => {
+          setFocused(true)
+          event.currentTarget.select()
+        }}
+        onSearch={(_, event, info) => {
+          if (info?.source === 'clear') {
+            if (data) onClearEmployee(data.id)
+            setKeyword('')
+          } else if (event?.type === 'click' && data) {
+            onOpen(data.id)
+          }
+        }}
+      />
+    </EmployeeAutoComplete>
+  )
 }
 
 function AntdInputCellEditor({
@@ -72,10 +142,29 @@ function AntdCalendarCellEditor({
   )
 }
 
-const createColumns = (editorType: 'ag-grid' | 'antd'): ColDef<MileageEditorRow>[] => [
+const createColumns = (
+  editorType: 'ag-grid' | 'antd',
+  onOpenEmployee: (id: string) => void,
+  onClearEmployee: (id: string) => void,
+  onSelectEmployee: (id: string, employee: UserSearchItem) => void,
+): ColDef<MileageEditorRow>[] => [
   { field: 'companyCode', headerName: 'Company Code', minWidth: 140 },
-  { field: 'employeeNo', headerName: 'Employee No', minWidth: 140 },
-  { field: 'name', headerName: 'Name', minWidth: 150 },
+  {
+    field: 'employeeNo',
+    headerName: 'Employee',
+    minWidth: 180,
+    editable: false,
+    suppressKeyboardEvent: ({ event }) =>
+      event.target instanceof HTMLInputElement && event.key !== 'Tab',
+    cellRenderer: EmployeeCellRenderer,
+    cellRendererParams: {
+      onOpen: onOpenEmployee,
+      onClearEmployee,
+      onSelectEmployee,
+      suppressMouseEventHandling: () => true,
+    },
+  },
+  { field: 'name', headerName: 'Name', minWidth: 150, editable: false },
   { field: 'department', headerName: 'Department', minWidth: 160 },
   { field: 'team', headerName: 'Team', minWidth: 170 },
   {
@@ -135,8 +224,23 @@ export function MileageEditorGrid({
   model,
 }: MileageEditorGridProps) {
   const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false)
+  const [employeeRowId, setEmployeeRowId] = useState<string | null>(null)
+  const { rows, onRowChange } = model
   const columns = useMemo(() => {
-    const nextColumns = createColumns(editorType)
+    const nextColumns = createColumns(
+      editorType,
+      setEmployeeRowId,
+      (id) => {
+        const row = rows.find((item) => item.id === id)
+        if (row && (row.employeeNo || row.name)) {
+          onRowChange({ ...row, employeeNo: '', name: '', department: '', team: '' })
+        }
+      },
+      (id, employee) => {
+        const row = rows.find((item) => item.id === id)
+        if (row) onRowChange(applyEmployee(row, employee))
+      },
+    )
 
     if (editorType === 'antd') {
       nextColumns.forEach((column) => {
@@ -147,7 +251,7 @@ export function MileageEditorGrid({
     }
 
     return nextColumns
-  }, [editorType])
+  }, [editorType, rows, onRowChange])
   const defaultColDef = useMemo<ColDef<MileageEditorRow>>(
     () => ({
       editable: true,
@@ -218,6 +322,15 @@ export function MileageEditorGrid({
           }}
         />
       </div>
+      <UserSearchModal
+        open={employeeRowId !== null}
+        onCancel={() => setEmployeeRowId(null)}
+        onSelect={(employee) => {
+          const row = rows.find((item) => item.id === employeeRowId)
+          if (row) onRowChange(applyEmployee(row, employee))
+          setEmployeeRowId(null)
+        }}
+      />
       <ConfirmModal
         confirmLoading={model.saving}
         open={isSaveConfirmOpen}
